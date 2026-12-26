@@ -38,4 +38,11 @@ Maximum 100 outstanding invitations and 100 devices; no persistent credentials o
 - Phase 4: plugin SDK for industrial and network protocols. Start with Modbus TCP client/server in an isolated simulator, then add Modbus RTU gateway, OPC UA, MQTT, SNMP and device-specific drivers only after protocol-specific safety testing.
 - Phase 5: approved asset inventory, diagnostic networking, Windows VPS release, signed installers, explicit authorization for sensitive operations, lab and independent security acceptance. No live industrial writes or general unrestricted remote execution in lab phases.
 
+### Remote update lifecycle (planned acceptance gate)
+
+- **Hub self-update:** discover compatible, approved TapikProbe GitHub Releases; use versioned, signed release packages and a signed manifest with version, platform, SHA-256, and compatibility requirements. Separate discovery, download, verification, approval and installation. Never execute arbitrary repository content or install directly from a branch.
+- **Agent updates:** the Hub maintains a catalog of approved signed packages, channels and device/platform compatibility. Registered agents pull approved offers and packages over authenticated outbound TLS; support single-device and staged group rollout, maintenance windows, pause/resume and revocation. No inbound port on agents required.
+- **Common safety:** verify signatures against trusted release keys, artifact hash and platform before any change, enforce role-based update permissions, use backups and an atomic staged install, health check after restart, preserve prior known-good version and roll back on failure. Log versions, approvals, progress and result without secrets; block unsigned, corrupted, downgraded or incompatible packages. Security-sensitive downgrade/recovery requires separate explicit authorization.
+- **Acceptance:** isolated tests for invalid signature/hash, incompatible target, interrupted download, failed health check, rollback, persistence of settings and device identity, and staged rollout with retry/idempotency. Validate actual Windows service/interrupted-reboot behavior before release. No updater runtime or remote deployment is implemented in Phase 0.1.
+
 TapikProbe is independent from TaskMAN and TAPIK Monitoring.
