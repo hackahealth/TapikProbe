@@ -1,8 +1,8 @@
 import http from 'node:http';
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { createRegistry } from './registry.mjs';
 import { pathToFileURL } from 'node:url';
 const digest = value => createHash('sha256').update(value).digest();
-const secret = () => randomBytes(32).toString('base64url');
 const safeEqual = (value, hash) => typeof value === 'string' && timingSafeEqual(digest(value), hash);
 const tokenFrom = req => /^Bearer ([A-Za-z0-9_-]{32,128})$/.exec(req.headers.authorization || '')?.[1];
 const reply = (res, code, payload) => {
@@ -25,11 +25,11 @@ async function readJson(req) {
     return value;
   } catch { throw Object.assign(new Error(), {status:400}); }
 }
-export function createHub({adminToken, now = Date.now} = {}) {
+export function createHub({adminToken, now = Date.now, registryFile = ":memory:"} = {}) {
   if (!/^[A-Za-z0-9_-]{32,128}$/.test(adminToken || '')) throw new Error('Provide a random admin token of 32–128 URL-safe characters.');
   const adminHash = digest(adminToken);
-  const invites = new Map(), devices = new Map();
-  const view = ({id,label,enrolledAt}) => ({id,label,enrolledAt});
+  const registry = createRegistry({file:registryFile,now});
+  const sendResult = (res,result) => result.error ? fail(res,result.status,result.error) : reply(res,result.status,result.body);
   const handler = async (req,res) => {
     try {
       const route = req.url;
@@ -38,38 +38,30 @@ export function createHub({adminToken, now = Date.now} = {}) {
       const admin = safeEqual(token,adminHash);
       if (route === '/v1/invitations' && req.method === 'POST') {
         if (!admin) return fail(res,401,'unauthorized');
-        for (const [key,item] of invites) if (item.expiresAt <= now()) invites.delete(key);
-        if (invites.size >= 100 || devices.size >= 100) return fail(res,409,'capacity');
         const body = await readJson(req);
-        if (invites.size >= 100 || devices.size >= 100) return fail(res,409,'capacity');
         if (Object.keys(body).length !== 1 || typeof body.label !== 'string' || !/^[\p{L}\p{N} _.-]{1,80}$/u.test(body.label)) return fail(res,400,'invalid_label');
-        const invitation = secret(), expiresAt=now()+600000;
-        invites.set(digest(invitation).toString('hex'),{label:body.label,expiresAt});
-        return reply(res,201,{invitation,expiresAt});
+        return sendResult(res,registry.invite(body.label));
       }
       if (route === '/v1/enroll' && req.method === 'POST') {
         if (!token) return fail(res,401,'unauthorized');
-        const key=digest(token).toString('hex'), invite=invites.get(key);
-        if (!invite || invite.expiresAt <= now()) { invites.delete(key); return fail(res,401,'unauthorized'); }
-        if (devices.size >= 100) return fail(res,409,'capacity');
-        invites.delete(key);
-        const deviceToken=secret(), record={id:randomUUID(),label:invite.label,enrolledAt:now(),tokenHash:digest(deviceToken)};
-        devices.set(record.id,record);
-        return reply(res,201,{device:view(record),deviceToken});
+        return sendResult(res,registry.enroll(token));
       }
       if (route === '/v1/devices' && req.method === 'GET') {
         if (!admin) return fail(res,401,'unauthorized');
-        return reply(res,200,{devices:[...devices.values()].map(view)});
+        return reply(res,200,{devices:registry.list()});
       }
       if (route === '/v1/device/self' && req.method === 'GET') {
-        const device=[...devices.values()].find(record=>safeEqual(token,record.tokenHash));
+        const device=registry.self(token);
         if (!device) return fail(res,401,'unauthorized');
-        return reply(res,200,{device:view(device)});
+        return reply(res,200,{device});
+      }
+      if (route === '/v1/device/self/rotate' && req.method === 'POST') {
+        return sendResult(res,registry.rotate(token));
       }
       const match = /^\/v1\/devices\/([0-9a-f-]{36})$/.exec(route);
       if (match && req.method === 'DELETE') {
         if (!admin) return fail(res,401,'unauthorized');
-        if (!devices.delete(match[1])) return fail(res,404,'not_found');
+        if (!registry.revoke(match[1])) return fail(res,404,'not_found');
         return reply(res,200,{revoked:true});
       }
       return fail(res,404,'not_found');
@@ -77,11 +69,13 @@ export function createHub({adminToken, now = Date.now} = {}) {
       if (!res.headersSent && !res.destroyed) fail(res,error.status || 500,'request_failed');
     }
   };
-  return http.createServer({requestTimeout:10000,headersTimeout:5000,maxHeaderSize:8192},handler);
+  const server = http.createServer({requestTimeout:10000,headersTimeout:5000,maxHeaderSize:8192},handler);
+  server.once('close',()=>registry.close());
+  return server;
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.TAPIKPROBE_PORT || 8787);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid port');
-  const hub=createHub({adminToken:process.env.TAPIKPROBE_ADMIN_TOKEN});
+  const hub=createHub({adminToken:process.env.TAPIKPROBE_ADMIN_TOKEN,registryFile:process.env.TAPIKPROBE_STATE_FILE || ":memory:"});
   hub.listen(port,'127.0.0.1',()=>console.log('TapikProbe local lab listening at http://127.0.0.1:'+port));
 }
