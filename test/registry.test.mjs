@@ -103,3 +103,15 @@ test('rejects a registry readable by other users on POSIX',{skip:process.platfor
   const file=dir(t);const r=createRegistry({file});r.close();chmodSync(file,0o644);
   assert.throws(()=>createRegistry({file}),/must not be readable or writable/);
 });
+
+test('rejects shared registry directory and hard-linked state on POSIX',{skip:process.platform==='win32'},async t=>{
+  const file=dir(t), {dirname}=await import('node:path');
+  const {linkSync,unlinkSync}=await import('node:fs');
+  const r=createRegistry({file});r.close();
+  chmodSync(dirname(file),0o777);
+  try { assert.throws(()=>createRegistry({file}),/parent must be private/); }
+  finally { chmodSync(dirname(file),0o700); }
+  linkSync(file,file+'.alias');
+  try { assert.throws(()=>createRegistry({file}),/one link/); }
+  finally { unlinkSync(file+'.alias'); }
+});
