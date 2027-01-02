@@ -17,13 +17,14 @@ export function certificateFingerprint(pem) {
  * CA/server credentials are supplied by the operator. An admitted peer must
  * pass TLS verification and be individually pinned to an explicit identity.
  */
-export async function startTlsLab({ca,cert,key,peers=[],port=0}={}) {
+export async function startTlsLab({ca,cert,key,peers=[],port=0,peerEnrollmentCheck}={}) {
   for (const material of [ca,cert,key]) {
     if ((!Buffer.isBuffer(material) && typeof material !== 'string') || material.length===0)
       throw new Error('Explicit CA, server certificate and key are required');
   }
   if (!Array.isArray(peers) || peers.length>100) throw new Error('Invalid peers');
   if (!Number.isInteger(port) || port<0 || port>65535) throw new Error('Invalid port');
+  if (peerEnrollmentCheck !== undefined && typeof peerEnrollmentCheck !== 'function') throw new Error('Invalid enrollment check');
   const allowed=new Map(), identities=new Set();
   for (const peer of peers) {
     if (!peer || typeof peer.id!=='string' || !identityPattern.test(peer.id)) throw new Error('Invalid peer identity');
@@ -55,6 +56,18 @@ export async function startTlsLab({ca,cert,key,peers=[],port=0}={}) {
     if (req.method!=='GET' || req.url!=='/v1/identity' ||
         req.headers['transfer-encoding'] || (req.headers['content-length'] && req.headers['content-length']!=='0'))
       return reply(res,404,{error:'not_found'});
+    // Optional owner-local synchronous guard; only literal true passes.
+    // Exceptions, invalid results and unknown enrollment are indistinguishable.
+    if (peerEnrollmentCheck !== undefined) {
+      let enrolled=false;
+      try {
+        const result=peerEnrollmentCheck(id);
+        // A mistaken async guard cannot authorize or crash the server.
+        if (result instanceof Promise) result.catch(()=>{});
+        enrolled=result===true;
+      } catch {}
+      if (!enrolled) return reply(res,403,{error:'unauthorized_peer'});
+    }
     return reply(res,200,{status:'ok',peer:{id},mode:'local-mtls-lab'});
   });
   server.maxConnections=32;
