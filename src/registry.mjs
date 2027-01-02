@@ -14,12 +14,22 @@ function prepareFile(file) {
   if (file === ':memory:') return file;
   if (typeof file !== 'string' || !file.trim()) throw new Error('Invalid registry file');
   const path = resolve(file);
-  mkdirSync(dirname(path), {recursive:true, mode:0o700});
+  const parent = dirname(path);
+  mkdirSync(parent, {recursive:true, mode:0o700});
+  const parentStat = lstatSync(parent);
+  if (!parentStat.isDirectory() || parentStat.isSymbolicLink()) throw new Error('Registry parent must be a regular directory');
+  if (process.platform !== 'win32' &&
+      ((parentStat.mode & 0o077) || parentStat.uid !== process.getuid())) {
+    throw new Error('Registry parent must be private and owned by the Hub user');
+  }
   try { closeSync(openSync(path, 'wx', 0o600)); }
   catch (error) { if (error.code !== 'EEXIST') throw error; }
   const stat = lstatSync(path);
   if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('Registry must be a regular file');
-  if (process.platform !== 'win32' && (stat.mode & 0o077)) throw new Error('Registry must not be readable or writable by other users');
+  if (process.platform !== 'win32' &&
+      ((stat.mode & 0o077) || stat.uid !== process.getuid() || stat.nlink !== 1)) {
+    throw new Error('Registry must not be readable or writable by other users and must have one link');
+  }
   return path;
 }
 

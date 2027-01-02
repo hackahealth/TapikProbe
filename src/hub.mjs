@@ -4,7 +4,10 @@ import { createRegistry } from './registry.mjs';
 import { pathToFileURL } from 'node:url';
 const digest = value => createHash('sha256').update(value).digest();
 const safeEqual = (value, hash) => typeof value === 'string' && timingSafeEqual(digest(value), hash);
-const tokenFrom = req => /^Bearer ([A-Za-z0-9_-]{32,128})$/.exec(req.headers.authorization || '')?.[1];
+const tokenFrom = req => {
+  const values = req.headersDistinct.authorization || [];
+  return values.length === 1 ? /^Bearer ([A-Za-z0-9_-]{32,128})$/.exec(values[0])?.[1] : undefined;
+};
 const reply = (res, code, payload) => {
   res.writeHead(code, {'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
   res.end(JSON.stringify(payload));
@@ -32,6 +35,14 @@ export function createHub({adminToken, now = Date.now, registryFile = ":memory:"
   const sendResult = (res,result) => result.error ? fail(res,result.status,result.error) : reply(res,result.status,result.body);
   const handler = async (req,res) => {
     try {
+      // Local lab is not a reverse-proxy service. Require the exact loopback
+      // authority to reject DNS rebinding/Host spoofing and forwarded requests.
+      const host = req.headersDistinct.host || [];
+      if (req.socket.remoteAddress !== '127.0.0.1' ||
+          host.length !== 1 || host[0] !== '127.0.0.1:'+req.socket.localPort ||
+          ['forwarded','x-forwarded-for','x-forwarded-host','x-forwarded-proto','origin'].some(name=>req.headersDistinct[name])) {
+        return fail(res,403,'local_lab_only');
+      }
       const route = req.url;
       if (req.method === 'GET' && route === '/health') return reply(res,200,{status:'ok',mode:'local-lab'});
       const token = tokenFrom(req);
@@ -70,6 +81,16 @@ export function createHub({adminToken, now = Date.now, registryFile = ":memory:"
     }
   };
   const server = http.createServer({requestTimeout:10000,headersTimeout:5000,maxHeaderSize:8192},handler);
+  // Enforce loopback for programmatic callers as well as the CLI. Arbitrary
+  // handles, implicit addresses and Unix sockets are not supported in this lab.
+  const listen = server.listen.bind(server);
+  server.listen = (port, host, callback) => {
+    if (!Number.isInteger(port) || port < 0 || port > 65535 ||
+        host !== '127.0.0.1' || (callback !== undefined && typeof callback !== 'function')) {
+      throw new Error('Local lab requires an explicit 127.0.0.1 TCP bind');
+    }
+    return listen(port,host,callback);
+  };
   server.once('close',()=>registry.close());
   return server;
 }
