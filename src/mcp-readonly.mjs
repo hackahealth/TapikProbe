@@ -27,15 +27,35 @@ async function readBounded(stream, limit) {
   }
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
+// Use a direct, per-request Node HTTP socket. Global fetch can honor
+// NODE_USE_ENV_PROXY and tunnel the local Hub bearer through a proxy.
+// agent:false bypasses the shared/default proxy agent in this lab.
+function readHubIdentity(hubPort,deviceToken) {
+  return new Promise((resolve,reject)=>{
+    let settled=false,timer;
+    const finish=(error,value)=>{
+      if(settled)return;
+      settled=true;clearTimeout(timer);
+      if(error)reject(new Error('Hub request failed'));else resolve(value);
+    };
+    const req=http.request({hostname:'127.0.0.1',port:hubPort,path:'/v1/device/self',
+      method:'GET',agent:false,headers:{Authorization:'Bearer '+deviceToken,Accept:'application/json',Connection:'close'}},res=>{
+      if(res.statusCode!==200){finish(null,null);res.destroy();return;}
+      if(!/^application\/json(?:;|$)/i.test(res.headers['content-type']||'')){
+        finish(new Error());res.destroy();return;
+      }
+      readBounded(res,4096).then(value=>finish(null,value),()=>{finish(new Error());res.destroy();});
+    });
+    timer=setTimeout(()=>{finish(new Error());req.destroy();},3000);
+    req.once('error',()=>finish(new Error()));
+    req.end();
+  });
+}
 export async function readSelectedDevice({deviceToken,hubPort,selectedDeviceId}) {
     if(typeof deviceToken!=='string' || !tokenPattern.test(deviceToken) || !validPort(hubPort))throw new Error('Invalid local device configuration');
     // Device credential, never administrative token; no caller-controlled URL or method.
-    const response=await fetch('http://127.0.0.1:'+hubPort+'/v1/device/self', {
-      headers:{Authorization:'Bearer '+deviceToken},
-      redirect:'error', signal:AbortSignal.timeout(3000)
-    });
-    if (!response.ok) { await response.body?.cancel(); return null; }
-    const result=await readBounded(response.body,4096);
+    const result=await readHubIdentity(hubPort,deviceToken);
+    if(result===null)return null;
     const d=result?.device;
     if (!plain(d) || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(d.id) ||
         typeof d.label!=='string' || !/^[\p{L}\p{N} _.-]{1,80}$/u.test(d.label) ||
