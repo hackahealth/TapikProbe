@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { spawn } from 'node:child_process';
+import http from 'node:http';
 import { createHub } from '../src/hub.mjs';
 import { createReadOnlyMcp } from '../src/mcp-readonly.mjs';
 const token=()=>randomBytes(32).toString('base64url');
@@ -65,4 +67,31 @@ test('local MCP authorization, protocol and actual Hub scoped inventory', async 
     assert.equal(call.result.isError,true);
     assert.ok(!JSON.stringify(call).includes(b.device.id));
   });
+});
+
+test('Hub credential stays on direct loopback despite enabled environment proxy',async t=>{
+  const secret=token(),device={id:randomUUID(),label:'Synthetic lab',enrolledAt:123};
+  let proxyHits=0,hubHits=0;
+  const proxy=http.createServer((req,res)=>{proxyHits++;res.writeHead(403);res.end();});
+  proxy.on('connect',(req,socket)=>{proxyHits++;socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');});
+  const hub=http.createServer((req,res)=>{
+    hubHits++;
+    if(req.url!=='/v1/device/self'||req.headers.authorization!=='Bearer '+secret){res.writeHead(401);res.end();return;}
+    res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify({device}));
+  });
+  const start=async server=>{server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>server.close());return server.address().port;};
+  const proxyPort=await start(proxy),hubPort=await start(hub),proxyUrl='http://127.0.0.1:'+proxyPort;
+  const source=`import {readSelectedDevice} from ${JSON.stringify(new URL('../src/mcp-readonly.mjs',import.meta.url).href)};
+    const value=await readSelectedDevice({deviceToken:process.env.LAB_TEST_TOKEN,hubPort:${hubPort}});
+    console.log(JSON.stringify(value));`;
+  const child=spawn(process.execPath,['--input-type=module','-e',source],{env:{...process.env,
+    NODE_USE_ENV_PROXY:'1',HTTP_PROXY:proxyUrl,http_proxy:proxyUrl,HTTPS_PROXY:proxyUrl,https_proxy:proxyUrl,
+    NO_PROXY:'',no_proxy:'',LAB_TEST_TOKEN:secret},stdio:['ignore','pipe','pipe']});
+  let stdout='',stderr='';child.stdout.on('data',x=>stdout+=x);child.stderr.on('data',x=>stderr+=x);
+  const [code]=await once(child,'close');
+  assert.equal(code,0);
+  assert.equal(proxyHits,0);
+  assert.equal(hubHits,1);
+  assert.deepEqual(JSON.parse(stdout),{...device,online:null});
+  assert.ok(!stdout.includes(secret)&&!stderr.includes(secret));
 });
